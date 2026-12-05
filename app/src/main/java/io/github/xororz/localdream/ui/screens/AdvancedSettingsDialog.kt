@@ -99,11 +99,15 @@ internal fun AdvancedSettingsDialog(
     val normalized = cfgText.trim().replace(',', '.')
     val cfgValue = normalized.takeIf { CFG_INPUT.matches(it) }?.toFloatOrNull()
         ?.takeIf { it in ModelConfig.CFG_RANGE }
-    fun applyCfg() {
+    var batchText by rememberSaveable(batchCounts) { mutableStateOf(batchCounts.toString()) }
+    val batchValue = batchText.trim().toIntOrNull()?.takeIf { it in 1..100 }
+    val fieldsValid = cfgValue != null && batchValue != null
+    fun applyFields() {
+        if (batchValue != null && batchValue != batchCounts) onBatchCountsChange(batchValue.toFloat())
         if (cfgValue != null && cfgValue != cfg) onCfgChange(cfgValue)
     }
     AlertDialog(
-        onDismissRequest = { applyCfg(); onDismiss() },
+        onDismissRequest = { applyFields(); onDismiss() },
         title = {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -119,7 +123,7 @@ internal fun AdvancedSettingsDialog(
                         contentDescription = stringResource(R.string.import_from_clipboard),
                     )
                 }
-                IconButton(enabled = cfgValue != null, onClick = { applyCfg(); onShare() }) {
+                IconButton(enabled = fieldsValid, onClick = { applyFields(); onShare() }) {
                     Icon(
                         imageVector = Icons.Default.Share,
                         contentDescription = stringResource(R.string.share),
@@ -435,19 +439,16 @@ internal fun AdvancedSettingsDialog(
                         }
                     }
                 }
-                Column {
-                    Text(
-                        stringResource(R.string.batch_count, batchCounts),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Slider(
-                        value = batchCounts.toFloat(),
-                        onValueChange = onBatchCountsChange,
-                        valueRange = 1f..10f,
-                        steps = 8,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
+                OutlinedTextField(
+                    value = batchText,
+                    onValueChange = { batchText = it },
+                    label = { Text("Batch count") },
+                    supportingText = { Text("1–100 images. Leave the seed blank for a batch.") },
+                    isError = batchValue == null,
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 if (useImg2img) {
                     Column {
                         Text(
@@ -532,7 +533,7 @@ internal fun AdvancedSettingsDialog(
                     Text(stringResource(R.string.reset))
                 }
 
-                TextButton(enabled = cfgValue != null, onClick = { applyCfg(); onDismiss() }) {
+                TextButton(enabled = fieldsValid, onClick = { applyFields(); onDismiss() }) {
                     Text(stringResource(R.string.confirm))
                 }
             }

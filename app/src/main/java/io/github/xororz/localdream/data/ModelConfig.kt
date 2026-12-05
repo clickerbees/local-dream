@@ -60,7 +60,7 @@ data class ModelConfig(
 
         // Keep in sync with the steps/cfg slider ranges in ModelRunScreen.
         private val STEPS_RANGE = 1f..50f
-        private val CFG_RANGE = 1f..30f
+        val CFG_RANGE = 0.1f..30f
 
         fun read(modelDir: File): ModelConfig? {
             val file = File(modelDir, FILE_NAME)

@@ -1,0 +1,44 @@
+name: Build Local Dream CFG tenths
+on:
+  workflow_dispatch:
+  push:
+    branches: [cfg-tenths]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Restore the matching upstream ARM64 runtime
+        run: |
+          curl -fsSL --retry 3 https://github.com/xororz/local-dream/releases/download/v3.0.0-alpha.8/LocalDream_armv8a_3.0.0-alpha.8.apk -o "$RUNNER_TEMP/upstream.apk"
+          echo "3fc1a1de5a69f525a69a6ff8d64e507b31386080fdeb15115eb3fdded1824f7b  $RUNNER_TEMP/upstream.apk" | sha256sum -c -
+          cd "$RUNNER_TEMP"
+          unzip -q upstream.apk 'lib/arm64-v8a/*' 'assets/*'
+          mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs"
+          cp -r lib/arm64-v8a "$GITHUB_WORKSPACE/app/src/main/jniLibs/"
+          for asset in qnnlibs ditlibs licenses; do
+            if [ -d "assets/$asset" ]; then cp -r "assets/$asset" "$GITHUB_WORKSPACE/app/src/main/assets/"; fi
+          done
+      - name: Assemble and verify APK
+        run: |
+          ./gradlew :app:assembleBasicDebug --no-daemon --max-workers=2
+          cp app/build/outputs/apk/basic/debug/*.apk LocalDream-CFG-Tenths.apk
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          "$signer" verify LocalDream-CFG-Tenths.apk
+          python - <<'PY'
+          import os, zipfile
+          with zipfile.ZipFile(os.environ["RUNNER_TEMP"] + "/upstream.apk") as upstream, zipfile.ZipFile("LocalDream-CFG-Tenths.apk") as built:
+              for path in upstream.namelist():
+                  if path.startswith(("lib/arm64-v8a/", "assets/qnnlibs/", "assets/ditlibs/")) and not path.endswith("/"):
+                      assert path in built.namelist(), path
+          PY
+      - uses: actions/upload-artifact@v7
+        with:
+          path: LocalDream-CFG-Tenths.apk
+          archive: false

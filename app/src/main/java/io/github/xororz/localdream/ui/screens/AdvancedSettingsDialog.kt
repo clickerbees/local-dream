@@ -349,9 +349,9 @@ internal fun AdvancedSettingsDialog(
                     )
                     Slider(
                         value = cfg,
-                        onValueChange = onCfgChange,
-                        valueRange = 1f..30f,
-                        steps = 57,
+                        onValueChange = { onCfgChange((it * 10).roundToInt() / 10f) },
+                        valueRange = io.github.xororz.localdream.data.ModelConfig.CFG_RANGE,
+                        steps = 298, // 300 selectable tenths, including both endpoints.
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }

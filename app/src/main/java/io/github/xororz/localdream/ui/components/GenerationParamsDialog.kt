@@ -121,7 +121,7 @@ fun GenerationParamsDialog(
                             mode == GenerationMode.ULTRAFIX
                         ) {
                             Text(
-                                stringResource(R.string.basic_denoise, params.denoiseStrength),
+                                stringResource(R.string.basic_denoise, params.denoiseStrength * 10),
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                         }

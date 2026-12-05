@@ -101,8 +101,16 @@ internal fun AdvancedSettingsDialog(
         ?.takeIf { it in ModelConfig.CFG_RANGE }
     var batchText by rememberSaveable(batchCounts) { mutableStateOf(batchCounts.toString()) }
     val batchValue = batchText.trim().toIntOrNull()?.takeIf { it in 1..100 }
-    val fieldsValid = cfgValue != null && batchValue != null
+    val originalDenoise = "%.1f".format(Locale.ROOT, denoiseStrength * 10)
+    var denoiseText by rememberSaveable(denoiseStrength) { mutableStateOf(originalDenoise) }
+    val normalizedDenoise = denoiseText.trim().replace(',', '.')
+    val denoiseValue = normalizedDenoise.takeIf { DENOISE_INPUT.matches(it) }?.toFloatOrNull()
+        ?.takeIf { it in 0f..10f }
+    val fieldsValid = cfgValue != null && batchValue != null && (!useImg2img || denoiseValue != null)
     fun applyFields() {
+        if (useImg2img && denoiseValue != null && denoiseText != originalDenoise) {
+            onDenoiseStrengthChange(denoiseValue / 10f)
+        }
         if (batchValue != null && batchValue != batchCounts) onBatchCountsChange(batchValue.toFloat())
         if (cfgValue != null && cfgValue != cfg) onCfgChange(cfgValue)
     }
@@ -450,18 +458,26 @@ internal fun AdvancedSettingsDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 if (useImg2img) {
-                    Column {
-                        Text(
-                            "[img2img]Denoise Strength: %.2f".format(denoiseStrength),
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                        Slider(
-                            value = denoiseStrength,
-                            onValueChange = onDenoiseStrengthChange,
-                            valueRange = 0f..1f,
-                            steps = 99,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                    OutlinedTextField(
+                        value = denoiseText,
+                        onValueChange = { denoiseText = it },
+                        label = { Text("Img2img denoise") },
+                        supportingText = { Text("0.0–10.0 in steps of 0.1 · 10.0 is full strength") },
+                        isError = denoiseValue == null,
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row {
+                        val ticks = denoiseValue?.let { (it * 10).roundToInt() } ?: -1
+                        TextButton(
+                            enabled = ticks > 0,
+                            onClick = { denoiseText = "%.1f".format(Locale.ROOT, (ticks - 1) / 10.0) },
+                        ) { Text("−0.1") }
+                        TextButton(
+                            enabled = ticks in 0 until 100,
+                            onClick = { denoiseText = "%.1f".format(Locale.ROOT, (ticks + 1) / 10.0) },
+                        ) { Text("+0.1") }
                     }
                 }
                 Column(
@@ -542,3 +558,4 @@ internal fun AdvancedSettingsDialog(
 }
 
 private val CFG_INPUT = Regex("""[0-9]*(?:[.][0-9]{0,4})?""")
+private val DENOISE_INPUT = Regex("""[0-9]*(?:[.][0-9]?)?""")

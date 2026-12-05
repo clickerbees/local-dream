@@ -248,7 +248,7 @@ fun ReproduceParametersDialog(
                         ParamShareField.SCHEDULER -> schedulerDisplayName(params.scheduler)
 
                         ParamShareField.DENOISE_STRENGTH ->
-                            "%.2f".format(params.denoiseStrength)
+                            "%.1f / 10".format(params.denoiseStrength * 10)
 
                         ParamShareField.MODE -> null
                     }
@@ -346,7 +346,7 @@ fun ImportParametersDialog(
                         ParamShareField.SCHEDULER -> schedulerDisplayName(imported.scheduler)
 
                         ParamShareField.DENOISE_STRENGTH ->
-                            imported.denoiseStrength?.let { "%.2f".format(it) }
+                            imported.denoiseStrength?.let { "%.1f / 10".format(it * 10) }
 
                         ParamShareField.MODE -> imported.mode?.name?.lowercase()
                     }
@@ -439,7 +439,7 @@ fun ShareParamsFlow(
                 ParamShareField.SCHEDULER -> schedulerDisplayName(source.scheduler)
 
                 ParamShareField.DENOISE_STRENGTH ->
-                    "%.2f".format(source.denoiseStrength)
+                    "%.1f / 10".format(source.denoiseStrength * 10)
 
                 ParamShareField.MODE -> source.mode.name.lowercase()
             }

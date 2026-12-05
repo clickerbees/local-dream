@@ -32,6 +32,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.ToggleButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -41,7 +45,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.xororz.localdream.R
+import io.github.xororz.localdream.data.ModelConfig
 import io.github.xororz.localdream.data.Resolution
+import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
@@ -89,8 +95,15 @@ internal fun AdvancedSettingsDialog(
     onReset: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    var cfgText by rememberSaveable(cfg) { mutableStateOf("%.4f".format(Locale.ROOT, cfg)) }
+    val normalized = cfgText.trim().replace(',', '.')
+    val cfgValue = normalized.takeIf { CFG_INPUT.matches(it) }?.toFloatOrNull()
+        ?.takeIf { it in ModelConfig.CFG_RANGE }
+    fun applyCfg() {
+        if (cfgValue != null && cfgValue != cfg) onCfgChange(cfgValue)
+    }
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { applyCfg(); onDismiss() },
         title = {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -106,7 +119,7 @@ internal fun AdvancedSettingsDialog(
                         contentDescription = stringResource(R.string.import_from_clipboard),
                     )
                 }
-                IconButton(onClick = onShare) {
+                IconButton(enabled = cfgValue != null, onClick = { applyCfg(); onShare() }) {
                     Icon(
                         imageVector = Icons.Default.Share,
                         contentDescription = stringResource(R.string.share),
@@ -342,18 +355,27 @@ internal fun AdvancedSettingsDialog(
                     )
                 }
 
-                Column {
-                    Text(
-                        "CFG Scale: %.1f".format(cfg),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Slider(
-                        value = cfg,
-                        onValueChange = { onCfgChange((it * 10).roundToInt() / 10f) },
-                        valueRange = io.github.xororz.localdream.data.ModelConfig.CFG_RANGE,
-                        steps = 298, // 300 selectable tenths, including both endpoints.
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                OutlinedTextField(
+                    value = cfgText,
+                    onValueChange = { cfgText = it },
+                    label = { Text("CFG Scale") },
+                    supportingText = { Text("0.0001–30.0000 · up to 4 decimal places") },
+                    isError = cfgValue == null,
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row {
+                    // Integer ticks keep repeated adjustments on exact ten-thousandths.
+                    val ticks = cfgValue?.let { (it * 10000).roundToInt() } ?: 0
+                    TextButton(
+                        enabled = ticks > 1,
+                        onClick = { cfgText = "%.4f".format(Locale.ROOT, (ticks - 1) / 10000.0) },
+                    ) { Text("−0.0001") }
+                    TextButton(
+                        enabled = ticks in 1 until 300000,
+                        onClick = { cfgText = "%.4f".format(Locale.ROOT, (ticks + 1) / 10000.0) },
+                    ) { Text("+0.0001") }
                 }
                 // The free 128-512 slider belongs to SD1.5 CPU. SDXL MNN also runs
                 // on CPU/GPU but renders on the fixed 1024 canvas like every other
@@ -510,10 +532,12 @@ internal fun AdvancedSettingsDialog(
                     Text(stringResource(R.string.reset))
                 }
 
-                TextButton(onClick = onDismiss) {
+                TextButton(enabled = cfgValue != null, onClick = { applyCfg(); onDismiss() }) {
                     Text(stringResource(R.string.confirm))
                 }
             }
         },
     )
 }
+
+private val CFG_INPUT = Regex("""[0-9]*(?:[.][0-9]{0,4})?""")

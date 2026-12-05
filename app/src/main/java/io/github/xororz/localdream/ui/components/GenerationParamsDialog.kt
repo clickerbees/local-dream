@@ -82,7 +82,7 @@ fun GenerationParamsDialog(
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Text(
-                        "CFG: %.1f".format(params.cfg),
+                        "CFG: %.4f".format(params.cfg),
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Text(

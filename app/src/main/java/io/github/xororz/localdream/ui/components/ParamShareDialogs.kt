@@ -241,7 +241,7 @@ fun ReproduceParametersDialog(
 
                         ParamShareField.STEPS -> params.steps.toString()
 
-                        ParamShareField.CFG -> "%.1f".format(params.cfg)
+                        ParamShareField.CFG -> "%.4f".format(params.cfg)
 
                         ParamShareField.SEED -> params.seed?.toString()
 
@@ -339,7 +339,7 @@ fun ImportParametersDialog(
 
                         ParamShareField.STEPS -> imported.steps?.toString()
 
-                        ParamShareField.CFG -> imported.cfg?.let { "%.1f".format(it) }
+                        ParamShareField.CFG -> imported.cfg?.let { "%.4f".format(it) }
 
                         ParamShareField.SEED -> imported.seed?.toString()
 
@@ -432,7 +432,7 @@ fun ShareParamsFlow(
 
                 ParamShareField.STEPS -> source.steps.toString()
 
-                ParamShareField.CFG -> "%.1f".format(source.cfg)
+                ParamShareField.CFG -> "%.4f".format(source.cfg)
 
                 ParamShareField.SEED -> source.seed?.toString()
 

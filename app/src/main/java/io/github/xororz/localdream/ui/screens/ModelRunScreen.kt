@@ -556,6 +556,9 @@ fun ModelRunScreen(
     }.collectAsState(initial = null)
 
     var saveAllJob: Job? by remember { mutableStateOf(null) }
+    var sequenceSeed by remember { mutableStateOf<Long?>(null) }
+    var stopAfterSeed by remember { mutableStateOf(false) }
+    var sequenceSave by remember { mutableStateOf<kotlinx.coroutines.CompletableDeferred<Boolean>?>(null) }
     var batchGenerationJob: Job? by remember { mutableStateOf(null) }
 
     // Upscaler related states
@@ -1345,6 +1348,7 @@ fun ModelRunScreen(
     fun interruptGeneration() {
         batchGenerationJob?.cancel()
         batchGenerationJob = null
+        sequenceSeed = null
         BackgroundGenerationService.stop(context)
         BackgroundGenerationService.resetState()
         intermediateBitmap = null
@@ -1609,6 +1613,7 @@ fun ModelRunScreen(
                     // forwarded to both the snapshot and the currently-displayed marker
                     // so handleSaveImage can later confirm the user is still looking at
                     // this generation (and not a different history thumbnail).
+                    val saveSignal = sequenceSave
                     coroutineScope.launch(Dispatchers.IO) {
                         val savedItem = historyManager.saveGeneratedImage(
                             modelId = modelId,
@@ -1616,6 +1621,7 @@ fun ModelRunScreen(
                             params = newParams,
                             mode = currentGenerationMode,
                         )
+                        saveSignal?.complete(savedItem != null)
                         if (savedItem != null) {
                             withContext(Dispatchers.Main) {
                                 // An ultrafix result is a standalone image, not a
@@ -2185,181 +2191,221 @@ fun ModelRunScreen(
                             },
                         )
 
-                        Button(
-                            onClick = {
-                                focusManager.clearFocus()
-                                pendingUltrafix = false
-                                Log.d(
-                                    "ModelRunScreen",
-                                    "start generation",
-                                )
-                                generationParamsTmp = GenerationParameters(
-                                    steps = steps.roundToInt(),
-                                    cfg = cfg,
-                                    seed = 0,
-                                    prompt = promptField.text,
-                                    negativePrompt = negativePromptField.text,
-                                    generationTime = "",
-                                    width = currentWidth,
-                                    height = currentHeight,
-                                    runOnCpu = model?.runOnCpu ?: false,
-                                    denoiseStrength = denoiseStrength,
-                                    useOpenCL = useOpenCL,
-                                    scheduler = scheduler,
-                                )
+                        val canStart = serviceState !is GenerationState.Progress &&
+                            !isRunning && batchGenerationJob?.isActive != true &&
+                            !isUpscaling && !isUltrafixPreparing &&
+                            (selectedImageUri == null || base64EncodeDone)
+                        val startGeneration: (Long?) -> Unit = { firstSeed ->
+                            focusManager.clearFocus()
+                            pendingUltrafix = false
+                            Log.d(
+                                "ModelRunScreen",
+                                "start generation",
+                            )
+                            generationParamsTmp = GenerationParameters(
+                                steps = steps.roundToInt(),
+                                cfg = cfg,
+                                seed = 0,
+                                prompt = promptField.text,
+                                negativePrompt = negativePromptField.text,
+                                generationTime = "",
+                                width = currentWidth,
+                                height = currentHeight,
+                                runOnCpu = model?.runOnCpu ?: false,
+                                denoiseStrength = denoiseStrength,
+                                useOpenCL = useOpenCL,
+                                scheduler = scheduler,
+                            )
 
-                                Log.d(
-                                    "ModelRunScreen",
-                                    "start generation batch: $batchCounts times",
-                                )
+                            Log.d(
+                                "ModelRunScreen",
+                                "start generation batch: $batchCounts times",
+                            )
 
-                                // If seed is set, only generate once regardless of batch count
-                                val actualBatchCount =
-                                    if (seed.isNotBlank()) 1 else batchCounts
+                            // If seed is set, only generate once regardless of batch count
+                            val actualBatchCount =
+                                if (seed.isNotBlank()) 1 else batchCounts
 
-                                batchGenerationJob = coroutineScope.launch {
-                                    // Freeze the selected reference set for the
-                                    // whole batch and persist it immediately
-                                    // before the first service request. This
-                                    // also closes races with rapid thumbnail
-                                    // removals rewriting the scratch file.
-                                    val editReferencePayloads =
-                                        if (supportsReferenceEditing) {
-                                            editReferenceImages.map { it.base64 }
-                                        } else {
-                                            emptyList()
-                                        }
-                                    if (editReferencePayloads.isNotEmpty()) {
-                                        withContext(Dispatchers.IO) {
-                                            val json = JSONArray()
-                                            editReferencePayloads.forEach { json.put(it) }
-                                            File(context.filesDir, "dit_references.json")
-                                                .writeText(json.toString())
-                                        }
+                            sequenceSeed = firstSeed
+                            stopAfterSeed = false
+                            BackgroundGenerationService.resetState()
+                            batchGenerationJob = coroutineScope.launch {
+                                // Freeze the selected reference set for the
+                                // whole batch and persist it immediately
+                                // before the first service request. This
+                                // also closes races with rapid thumbnail
+                                // removals rewriting the scratch file.
+                                val editReferencePayloads =
+                                    if (supportsReferenceEditing) {
+                                        editReferenceImages.map { it.base64 }
+                                    } else {
+                                        emptyList()
                                     }
-                                    for (i in 0 until actualBatchCount) {
-                                        currentBatchIndex = i + 1
-                                        Log.d(
-                                            "ModelRunScreen",
-                                            "preparing batch $i",
-                                        )
-
-                                        // Update generationParamsTmp to reflect current parameters
-                                        // This allows parameters to be changed during batch execution
-                                        generationParamsTmp = GenerationParameters(
-                                            steps = steps.roundToInt(),
-                                            cfg = cfg,
-                                            seed = 0,
-                                            prompt = promptField.text,
-                                            negativePrompt = negativePromptField.text,
-                                            generationTime = "",
-                                            width = currentWidth,
-                                            height = currentHeight,
-                                            runOnCpu = model?.runOnCpu ?: false,
-                                            denoiseStrength = denoiseStrength,
-                                            useOpenCL = useOpenCL,
-                                            scheduler = scheduler,
-                                        )
-
-                                        val batchIntent = Intent(
-                                            context,
-                                            BackgroundGenerationService::class.java,
-                                        ).apply {
-                                            putExtra("prompt", promptField.text)
-                                            putExtra(
-                                                "negative_prompt",
-                                                negativePromptField.text,
-                                            )
-                                            putExtra("steps", steps.roundToInt())
-                                            putExtra("cfg", cfg)
-                                            seed.toLongOrNull()
-                                                ?.let { putExtra("seed", it) }
-                                            putExtra("width", currentWidth)
-                                            putExtra("height", currentHeight)
-                                            // Backend now crops progress previews to the
-                                            // visible target rectangle, so the service must
-                                            // decode each preview with the effective dims
-                                            // (target_w/h), not the 1024 canvas size.
-                                            putExtra("effective_width", effectiveWidth)
-                                            putExtra("effective_height", effectiveHeight)
-                                            putExtra(
-                                                "denoise_strength",
-                                                denoiseStrength,
-                                            )
-                                            putExtra("use_opencl", useOpenCL)
-                                            putExtra("scheduler", scheduler)
-                                            putExtra("aspect_ratio", aspectRatio)
-                                            putExtra("batch_index", i)
-                                            putExtra("backend_host", backendHost)
-                                            if (editReferencePayloads.isNotEmpty()) {
-                                                putExtra("has_reference_images", true)
-                                            }
-                                            if (selectedImageUri != null && base64EncodeDone) {
-                                                putExtra("has_image", true)
-                                                if (isInpaintMode && maskBitmap != null) {
-                                                    putExtra("has_mask", true)
-                                                }
-                                            }
-                                        }
-
-                                        Log.d(
-                                            "ModelRunScreen",
-                                            "start service - batch $i",
-                                        )
-
-                                        context.startForegroundService(batchIntent)
-                                        Log.d(
-                                            "ModelRunScreen",
-                                            "start service sent - batch $i",
-                                        )
-
-                                        BackgroundGenerationService.generationState
-                                            .first { state ->
-                                                state is GenerationState.Complete ||
-                                                    state is GenerationState.Error
-                                            }
-
-                                        Log.d(
-                                            "ModelRunScreen",
-                                            "batch $i completed, waiting for service to stop",
-                                        )
-
-                                        // Wait for service to actually stop
-                                        val waitStartTime =
-                                            System.currentTimeMillis()
-                                        val stopped = withTimeoutOrNull(5000L) {
-                                            BackgroundGenerationService.isServiceRunning
-                                                .first { !it }
-                                        }
-                                        if (stopped == null) {
-                                            Log.w(
-                                                "ModelRunScreen",
-                                                "Timeout waiting for service to stop",
-                                            )
-                                        }
-
-                                        Log.d(
-                                            "ModelRunScreen",
-                                            "service stopped, wait time: ${System.currentTimeMillis() - waitStartTime}ms",
-                                        )
-
-                                        BackgroundGenerationService.resetState()
-                                        Log.d(
-                                            "ModelRunScreen",
-                                            "service state reset, ready for next batch",
-                                        )
+                                if (editReferencePayloads.isNotEmpty()) {
+                                    withContext(Dispatchers.IO) {
+                                        val json = JSONArray()
+                                        editReferencePayloads.forEach { json.put(it) }
+                                        File(context.filesDir, "dit_references.json")
+                                            .writeText(json.toString())
                                     }
-                                    currentBatchIndex = 0
-                                    isRunning = false
+                                }
+                                var i = 0
+                                while (if (firstSeed != null) !stopAfterSeed else i < actualBatchCount) {
+                                    val requestedSeed = sequenceSeed ?: seed.toLongOrNull()
+                                    val saveSignal = if (firstSeed != null) kotlinx.coroutines.CompletableDeferred<Boolean>() else null
+                                    sequenceSave = saveSignal
+                                    currentBatchIndex = i + 1
                                     Log.d(
                                         "ModelRunScreen",
-                                        "all batches completed, isRunning set to false",
+                                        "preparing batch $i",
                                     )
+
+                                    // Update generationParamsTmp to reflect current parameters
+                                    // This allows parameters to be changed during batch execution
+                                    generationParamsTmp = GenerationParameters(
+                                        steps = steps.roundToInt(),
+                                        cfg = cfg,
+                                        seed = 0,
+                                        prompt = promptField.text,
+                                        negativePrompt = negativePromptField.text,
+                                        generationTime = "",
+                                        width = currentWidth,
+                                        height = currentHeight,
+                                        runOnCpu = model?.runOnCpu ?: false,
+                                        denoiseStrength = denoiseStrength,
+                                        useOpenCL = useOpenCL,
+                                        scheduler = scheduler,
+                                    )
+
+                                    val batchIntent = Intent(
+                                        context,
+                                        BackgroundGenerationService::class.java,
+                                    ).apply {
+                                        putExtra("prompt", promptField.text)
+                                        putExtra(
+                                            "negative_prompt",
+                                            negativePromptField.text,
+                                        )
+                                        putExtra("steps", steps.roundToInt())
+                                        putExtra("cfg", cfg)
+                                        requestedSeed
+                                            ?.let { putExtra("seed", it) }
+                                        putExtra("width", currentWidth)
+                                        putExtra("height", currentHeight)
+                                        // Backend now crops progress previews to the
+                                        // visible target rectangle, so the service must
+                                        // decode each preview with the effective dims
+                                        // (target_w/h), not the 1024 canvas size.
+                                        putExtra("effective_width", effectiveWidth)
+                                        putExtra("effective_height", effectiveHeight)
+                                        putExtra(
+                                            "denoise_strength",
+                                            denoiseStrength,
+                                        )
+                                        putExtra("use_opencl", useOpenCL)
+                                        putExtra("scheduler", scheduler)
+                                        putExtra("aspect_ratio", aspectRatio)
+                                        putExtra("batch_index", i)
+                                        putExtra("backend_host", backendHost)
+                                        if (editReferencePayloads.isNotEmpty()) {
+                                            putExtra("has_reference_images", true)
+                                        }
+                                        if (selectedImageUri != null && base64EncodeDone) {
+                                            putExtra("has_image", true)
+                                            if (isInpaintMode && maskBitmap != null) {
+                                                putExtra("has_mask", true)
+                                            }
+                                        }
+                                    }
+
+                                    Log.d(
+                                        "ModelRunScreen",
+                                        "start service - batch $i",
+                                    )
+
+                                    context.startForegroundService(batchIntent)
+                                    Log.d(
+                                        "ModelRunScreen",
+                                        "start service sent - batch $i",
+                                    )
+
+                                    val result = BackgroundGenerationService.generationState
+                                        .first { state ->
+                                            state is GenerationState.Complete ||
+                                                state is GenerationState.Error
+                                        }
+
+                                    Log.d(
+                                        "ModelRunScreen",
+                                        "batch $i completed, waiting for service to stop",
+                                    )
+
+                                    if (result is GenerationState.Error) break
+                                    if (saveSignal != null && !saveSignal.await()) {
+                                        errorMessage = "Seed sequence stopped because the image could not be saved."
+                                        break
+                                    }
+
+                                    // Wait for service to actually stop
+                                    val waitStartTime =
+                                        System.currentTimeMillis()
+                                    val stopped = withTimeoutOrNull(5000L) {
+                                        BackgroundGenerationService.isServiceRunning
+                                            .first { !it }
+                                    }
+                                    if (stopped == null) {
+                                        Log.w(
+                                            "ModelRunScreen",
+                                            "Timeout waiting for service to stop",
+                                        )
+                                        if (firstSeed != null) {
+                                            errorMessage = "Seed sequence stopped while waiting for the renderer."
+                                            break
+                                        }
+                                    }
+
+                                    Log.d(
+                                        "ModelRunScreen",
+                                        "service stopped, wait time: ${System.currentTimeMillis() - waitStartTime}ms",
+                                    )
+
+                                    BackgroundGenerationService.resetState()
+                                    Log.d(
+                                        "ModelRunScreen",
+                                        "service state reset, ready for next batch",
+                                    )
+                                    if (firstSeed != null) {
+                                        val finished = requireNotNull(requestedSeed)
+                                        if (finished == 0xffffffffL) break
+                                        sequenceSeed = finished + 1
+                                        onSeedChange((finished + 1).toString())
+                                    }
+                                    i++
                                 }
-                            },
-                            enabled = serviceState !is GenerationState.Progress &&
-                                !isRunning && !isUpscaling && !isUltrafixPreparing &&
-                                (selectedImageUri == null || base64EncodeDone),
+                                currentBatchIndex = 0
+                                isRunning = false
+                                Log.d(
+                                    "ModelRunScreen",
+                                    "all batches completed, isRunning set to false",
+                                )
+                            }.also { job ->
+                                job.invokeOnCompletion {
+                                    sequenceSave = null
+                                    sequenceSeed = null
+                                }
+                            }
+                        }
+                        val firstSeed = seed.trim().toLongOrNull()?.takeIf { it in 0L..0xffffffffL }
+                        TextButton(
+                            enabled = canStart && firstSeed != null,
+                            onClick = { firstSeed?.let { startGeneration(it) } },
+                        ) { Text("Generate seed sequence (+1)") }
+                        if (firstSeed == null) {
+                            Text("For a seed sequence, enter 0–4294967295 in Settings.")
+                        }
+                        Button(
+                            onClick = { startGeneration(null) },
+                            enabled = canStart,
                             modifier = Modifier.fillMaxWidth(),
                             shape = MaterialTheme.shapes.medium,
                         ) {
@@ -2440,7 +2486,9 @@ fun ModelRunScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = if (currentBatchIndex > 0) {
+                            text = if (sequenceSeed != null) {
+                                "Generating seed $sequenceSeed…"
+                            } else if (currentBatchIndex > 0) {
                                 "${
                                     stringResource(
                                         R.string.generating,
@@ -2819,6 +2867,11 @@ fun ModelRunScreen(
                     ),
                     scrollBehavior = scrollBehavior,
                     actions = {
+                        sequenceSeed?.let { runningSeed ->
+                            TextButton(enabled = !stopAfterSeed, onClick = { stopAfterSeed = true }) {
+                                Text(if (stopAfterSeed) "Stopping…" else "Stop after $runningSeed")
+                            }
+                        }
                         Row {
                             val tabs = listOf(
                                 stringResource(R.string.prompt_tab),

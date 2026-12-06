@@ -1,8 +1,8 @@
-name: Build Local Dream CFG numeric entry
+name: Build Local Dream seed sequence
 on:
   workflow_dispatch:
   push:
-    branches: [cfg-precision]
+    branches: [seed-sequence]
 permissions:
   contents: read
 jobs:
@@ -28,17 +28,17 @@ jobs:
       - name: Assemble and verify APK
         run: |
           ./gradlew :app:assembleBasicDebug --no-daemon --max-workers=2
-          cp app/build/outputs/apk/basic/debug/*.apk LocalDream-CFG-Precision.apk
+          cp app/build/outputs/apk/basic/debug/*.apk LocalDream-Seed-Sequence.apk
           signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
-          "$signer" verify LocalDream-CFG-Precision.apk
+          "$signer" verify LocalDream-Seed-Sequence.apk
           python - <<'PY'
           import os, zipfile
-          with zipfile.ZipFile(os.environ["RUNNER_TEMP"] + "/upstream.apk") as upstream, zipfile.ZipFile("LocalDream-CFG-Precision.apk") as built:
+          with zipfile.ZipFile(os.environ["RUNNER_TEMP"] + "/upstream.apk") as upstream, zipfile.ZipFile("LocalDream-Seed-Sequence.apk") as built:
               for path in upstream.namelist():
                   if path.startswith(("lib/arm64-v8a/", "assets/qnnlibs/", "assets/ditlibs/")) and not path.endswith("/"):
                       assert path in built.namelist(), path
           PY
       - uses: actions/upload-artifact@v7
         with:
-          path: LocalDream-CFG-Precision.apk
+          path: LocalDream-Seed-Sequence.apk
           archive: false

@@ -560,7 +560,7 @@ fun ModelRunScreen(
         SweepAxis.Steps to SweepRule("1.00"), SweepAxis.Cfg to SweepRule("0.1000"),
         SweepAxis.Denoise to SweepRule("0.1"),
     ) }
-    var sweepSeedMode by remember(modelId) { mutableStateOf(SweepSeed.Series) }
+    var sweepSeedMode by remember(modelId) { mutableStateOf(SweepSeed.Fixed) }
     var sequenceSeed by remember { mutableStateOf<Long?>(null) }
     var stopAfterSeed by remember { mutableStateOf(false) }
     var sequenceSave by remember { mutableStateOf<kotlinx.coroutines.CompletableDeferred<Boolean>?>(null) }
@@ -1664,14 +1664,9 @@ fun ModelRunScreen(
 
                     generationStartTime = null
 
+                    BackgroundGenerationService.markBitmapConsumed()
                     if (pagerState.currentPage == 0 && !showAdvancedSettings) {
-                        try {
-                            pagerState.animateScrollToPage(1)
-                        } finally {
-                            BackgroundGenerationService.markBitmapConsumed()
-                        }
-                    } else {
-                        BackgroundGenerationService.markBitmapConsumed()
+                        pagerState.animateScrollToPage(1)
                     }
                 }
             }
@@ -2432,19 +2427,30 @@ fun ModelRunScreen(
                                 )
                             }
                         }
-                        TextButton(
-                            enabled = canStart && (firstSeed != null || sweepSeedMode == SweepSeed.Random),
-                            onClick = {
-                                startGeneration(if (sweepSeedMode == SweepSeed.Random)
-                                    kotlin.random.Random.nextLong(0x100000000L) else firstSeed)
-                            },
-                        ) { Text("Generate until stopped") }
-                        if (firstSeed == null && sweepSeedMode != SweepSeed.Random) {
-                            Text("Enter a seed from 0 to 4294967295 in Settings.")
+                        val changingSettings = sweepRules.any { (axis, rule) ->
+                            rule.sign != 0 && (axis != SweepAxis.Denoise || selectedImageUri != null)
+                        }
+                        val repeatReady = firstSeed != null || sweepSeedMode == SweepSeed.Random
+                        val startRepeat = {
+                            val initial = if (sweepSeedMode == SweepSeed.Random)
+                                kotlin.random.Random.nextLong(0x100000000L) else firstSeed
+                            if (initial != null) startGeneration(initial)
+                        }
+                        if (changingSettings) {
+                            TextButton(enabled = canStart, onClick = { startGeneration(null) }) {
+                                Text(if (seed.isBlank() && batchCounts > 1) "Generate one batch" else "Generate once")
+                            }
+                        } else {
+                            TextButton(enabled = canStart && repeatReady, onClick = startRepeat) {
+                                Text("Generate until stopped")
+                            }
+                        }
+                        if (!repeatReady) {
+                            Text("Enter a seed from 0 to 4294967295 in Settings, or select Random.")
                         }
                         Button(
-                            onClick = { startGeneration(null) },
-                            enabled = canStart,
+                            onClick = { if (changingSettings) startRepeat() else startGeneration(null) },
+                            enabled = canStart && (!changingSettings || repeatReady),
                             modifier = Modifier.fillMaxWidth(),
                             shape = MaterialTheme.shapes.medium,
                         ) {
@@ -2472,7 +2478,7 @@ fun ModelRunScreen(
                                         color = MaterialTheme.colorScheme.onPrimary,
                                     )
                                 } else {
-                                    Text(stringResource(R.string.generate_image))
+                                    Text(if (changingSettings) "Generate until stopped" else stringResource(R.string.generate_image))
                                 }
                             }
                         }

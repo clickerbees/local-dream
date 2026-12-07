@@ -2,7 +2,7 @@ name: Build Local Dream parameter sweeps
 on:
   workflow_dispatch:
   push:
-    branches: [parameter-sweeps]
+    branches: [sweep-repeat-fix]
 permissions:
   contents: read
 jobs:
@@ -28,17 +28,17 @@ jobs:
       - name: Assemble and verify APK
         run: |
           ./gradlew :app:assembleBasicDebug --no-daemon --max-workers=2
-          cp app/build/outputs/apk/basic/debug/*.apk LocalDream-Sweeps.apk
+          cp app/build/outputs/apk/basic/debug/*.apk LocalDream-Sweeps-Repeat.apk
           signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
-          "$signer" verify LocalDream-Sweeps.apk
+          "$signer" verify LocalDream-Sweeps-Repeat.apk
           python - <<'PY'
           import os, zipfile
-          with zipfile.ZipFile(os.environ["RUNNER_TEMP"] + "/upstream.apk") as upstream, zipfile.ZipFile("LocalDream-Sweeps.apk") as built:
+          with zipfile.ZipFile(os.environ["RUNNER_TEMP"] + "/upstream.apk") as upstream, zipfile.ZipFile("LocalDream-Sweeps-Repeat.apk") as built:
               for path in upstream.namelist():
                   if path.startswith(("lib/arm64-v8a/", "assets/qnnlibs/", "assets/ditlibs/")) and not path.endswith("/"):
                       assert path in built.namelist(), path
           PY
       - uses: actions/upload-artifact@v7
         with:
-          path: LocalDream-Sweeps.apk
+          path: LocalDream-Sweeps-Repeat.apk
           archive: false

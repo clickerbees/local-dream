@@ -30,7 +30,7 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "io.github.xororz.localdream.seedsequence"
+        applicationId = "io.github.xororz.localdream.sweeps"
         minSdk = 28
 //        minSdk = 31
         targetSdk = 36

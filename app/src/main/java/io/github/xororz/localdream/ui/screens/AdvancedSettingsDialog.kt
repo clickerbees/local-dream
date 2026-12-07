@@ -68,6 +68,8 @@ internal fun AdvancedSettingsDialog(
     currentWidth: Int,
     currentHeight: Int,
     scheduler: String,
+    rules: Map<SweepAxis, SweepRule>,
+    onRule: (SweepAxis, SweepRule) -> Unit,
     steps: Float,
     cfg: Float,
     useOpenCL: Boolean,
@@ -96,9 +98,9 @@ internal fun AdvancedSettingsDialog(
     onDismiss: () -> Unit,
 ) {
     var cfgText by rememberSaveable(cfg) { mutableStateOf("%.4f".format(Locale.ROOT, cfg)) }
-    val normalized = cfgText.trim().replace(',', '.')
-    val cfgValue = normalized.takeIf { CFG_INPUT.matches(it) }?.toFloatOrNull()
-        ?.takeIf { it in ModelConfig.CFG_RANGE }
+    var stepsText by rememberSaveable(steps) { mutableStateOf(SweepAxis.Steps.format(SweepAxis.Steps.ticks(steps))) }
+    val stepsValue = SweepAxis.Steps.parse(stepsText)?.takeIf { it >= 100 }?.div(100f)
+    val cfgValue = SweepAxis.Cfg.parse(cfgText)?.takeIf { it >= 1 }?.div(10000f)
     var batchText by rememberSaveable(batchCounts) { mutableStateOf(batchCounts.toString()) }
     val batchValue = batchText.trim().toIntOrNull()?.takeIf { it in 1..100 }
     val originalDenoise = "%.1f".format(Locale.ROOT, denoiseStrength * 10)
@@ -106,8 +108,21 @@ internal fun AdvancedSettingsDialog(
     val normalizedDenoise = denoiseText.trim().replace(',', '.')
     val denoiseValue = normalizedDenoise.takeIf { DENOISE_INPUT.matches(it) }?.toFloatOrNull()
         ?.takeIf { it in 0f..10f }
-    val fieldsValid = cfgValue != null && batchValue != null && (!useImg2img || denoiseValue != null)
+    var dimWidth by rememberSaveable(currentWidth) { mutableStateOf(currentWidth.toString()) }
+    val dimWidthValue = dimWidth.toIntOrNull()?.takeIf { it in DIT_MIN_SIZE..DIT_MAX_SIZE && (it - DIT_MIN_SIZE) % DIT_SIZE_STEP == 0 }
+    var dimHeight by rememberSaveable(currentHeight) { mutableStateOf(currentHeight.toString()) }
+    val dimHeightValue = dimHeight.toIntOrNull()?.takeIf { it in DIT_MIN_SIZE..DIT_MAX_SIZE && (it - DIT_MIN_SIZE) % DIT_SIZE_STEP == 0 }
+    var dimSize by rememberSaveable(currentWidth) { mutableStateOf(currentWidth.toString()) }
+    val dimSizeValue = dimSize.toIntOrNull()?.takeIf { it in 128..512 && (it - 128) % 64 == 0 }
+    val rulesValid = rules.all { (axis, rule) ->
+        (axis == SweepAxis.Denoise && !useImg2img) || (axis.parse(rule.amount) ?: 0) > 0
+    }
+    val fieldsValid = (!(runOnCpu && !isSdxl && !isDit) || dimSizeValue != null) && (!isDit || dimHeightValue != null) && (!isDit || dimWidthValue != null) && stepsValue != null && rulesValid && cfgValue != null && batchValue != null && (!useImg2img || denoiseValue != null)
     fun applyFields() {
+        if ((runOnCpu && !isSdxl && !isDit) && dimSizeValue != null && dimSizeValue != currentWidth) onSizeChange(dimSizeValue.toFloat())
+        if (isDit && dimHeightValue != null && dimHeightValue != currentHeight) onDitHeightChange(dimHeightValue.toFloat())
+        if (isDit && dimWidthValue != null && dimWidthValue != currentWidth) onDitWidthChange(dimWidthValue.toFloat())
+        if (stepsValue != null && stepsValue != steps) onStepsChange(stepsValue)
         if (useImg2img && denoiseValue != null && denoiseText != originalDenoise) {
             onDenoiseStrengthChange(denoiseValue / 10f)
         }
@@ -115,7 +130,7 @@ internal fun AdvancedSettingsDialog(
         if (cfgValue != null && cfgValue != cfg) onCfgChange(cfgValue)
     }
     AlertDialog(
-        onDismissRequest = { applyFields(); onDismiss() },
+        onDismissRequest = { if (fieldsValid) { applyFields(); onDismiss() } },
         title = {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -211,27 +226,21 @@ internal fun AdvancedSettingsDialog(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Slider(
-                            value = currentWidth.toFloat(),
-                            onValueChange = onDitWidthChange,
-                            valueRange = DIT_MIN_SIZE.toFloat()..DIT_MAX_SIZE.toFloat(),
-                            steps = DIT_SIZE_STEPS,
-                            enabled = !isRunning,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                        OutlinedTextField(dimWidth, { dimWidth = it }, enabled = !isRunning,
+                            isError = dimWidthValue == null, singleLine = true,
+                            label = { Text("Width (pixels)") },
+                            supportingText = { Text("Range " + DIT_MIN_SIZE + "–" + DIT_MAX_SIZE + ", multiples of " + DIT_SIZE_STEP) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
                         Text(
                             stringResource(R.string.height),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Slider(
-                            value = currentHeight.toFloat(),
-                            onValueChange = onDitHeightChange,
-                            valueRange = DIT_MIN_SIZE.toFloat()..DIT_MAX_SIZE.toFloat(),
-                            steps = DIT_SIZE_STEPS,
-                            enabled = !isRunning,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                        OutlinedTextField(dimHeight, { dimHeight = it }, enabled = !isRunning,
+                            isError = dimHeightValue == null, singleLine = true,
+                            label = { Text("Height (pixels)") },
+                            supportingText = { Text("Range " + DIT_MIN_SIZE + "–" + DIT_MAX_SIZE + ", multiples of " + DIT_SIZE_STEP) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
                     }
                 }
                 if (!runOnCpu && !isSdxl && !isDit && availableResolutions.isNotEmpty()) {
@@ -353,47 +362,13 @@ internal fun AdvancedSettingsDialog(
                     }
                 }
 
-                Column {
-                    Text(
-                        stringResource(R.string.steps, steps.roundToInt()),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Slider(
-                        value = steps,
-                        onValueChange = onStepsChange,
-                        valueRange = 1f..50f,
-                        steps = 48,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-
-                OutlinedTextField(
-                    value = cfgText,
-                    onValueChange = { cfgText = it },
-                    label = { Text("CFG Scale") },
-                    supportingText = { Text("0.0001–30.0000 · up to 4 decimal places") },
-                    isError = cfgValue == null,
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row {
-                    // Integer ticks keep repeated adjustments on exact ten-thousandths.
-                    val ticks = cfgValue?.let { (it * 10000).roundToInt() } ?: 0
-                    TextButton(
-                        enabled = ticks > 1,
-                        onClick = { cfgText = "%.4f".format(Locale.ROOT, (ticks - 1) / 10000.0) },
-                    ) { Text("−0.0001") }
-                    TextButton(
-                        enabled = ticks in 1 until 300000,
-                        onClick = { cfgText = "%.4f".format(Locale.ROOT, (ticks + 1) / 10000.0) },
-                    ) { Text("+0.0001") }
-                }
+                SweepField(SweepAxis.Steps, stepsText, { stepsText = it }, rules.getValue(SweepAxis.Steps)) { onRule(SweepAxis.Steps, it) }
+                SweepField(SweepAxis.Cfg, cfgText, { cfgText = it }, rules.getValue(SweepAxis.Cfg)) { onRule(SweepAxis.Cfg, it) }
                 // The free 128-512 slider belongs to SD1.5 CPU. SDXL MNN also runs
                 // on CPU/GPU but renders on the fixed 1024 canvas like every other
                 // SDXL package, so it must not be offered a range it cannot use.
                 // The runtime picker below stays for both.
-                if (runOnCpu && !isSdxl) {
+                if (runOnCpu && !isSdxl && !isDit) {
                     Column {
                         Text(
                             stringResource(
@@ -403,13 +378,11 @@ internal fun AdvancedSettingsDialog(
                             ),
                             style = MaterialTheme.typography.bodyMedium,
                         )
-                        Slider(
-                            value = currentWidth.toFloat(),
-                            onValueChange = onSizeChange,
-                            valueRange = 128f..512f,
-                            steps = 5,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                        OutlinedTextField(dimSize, { dimSize = it }, enabled = !isRunning,
+                            isError = dimSizeValue == null, singleLine = true,
+                            label = { Text("Size (pixels)") },
+                            supportingText = { Text("Range " + 128 + "–" + 512 + ", multiples of " + 64) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
                     }
                 }
                 if (runOnCpu) {
@@ -458,27 +431,7 @@ internal fun AdvancedSettingsDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 if (useImg2img) {
-                    OutlinedTextField(
-                        value = denoiseText,
-                        onValueChange = { denoiseText = it },
-                        label = { Text("Img2img denoise") },
-                        supportingText = { Text("0.0–10.0 in steps of 0.1 · 10.0 is full strength") },
-                        isError = denoiseValue == null,
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Row {
-                        val ticks = denoiseValue?.let { (it * 10).roundToInt() } ?: -1
-                        TextButton(
-                            enabled = ticks > 0,
-                            onClick = { denoiseText = "%.1f".format(Locale.ROOT, (ticks - 1) / 10.0) },
-                        ) { Text("−0.1") }
-                        TextButton(
-                            enabled = ticks in 0 until 100,
-                            onClick = { denoiseText = "%.1f".format(Locale.ROOT, (ticks + 1) / 10.0) },
-                        ) { Text("+0.1") }
-                    }
+                    SweepField(SweepAxis.Denoise, denoiseText, { denoiseText = it }, rules.getValue(SweepAxis.Denoise)) { onRule(SweepAxis.Denoise, it) }
                 }
                 Column(
                     modifier = Modifier.fillMaxWidth(),

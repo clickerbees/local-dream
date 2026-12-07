@@ -556,6 +556,11 @@ fun ModelRunScreen(
     }.collectAsState(initial = null)
 
     var saveAllJob: Job? by remember { mutableStateOf(null) }
+    val sweepRules = remember(modelId) { androidx.compose.runtime.mutableStateMapOf(
+        SweepAxis.Steps to SweepRule("1.00"), SweepAxis.Cfg to SweepRule("0.1000"),
+        SweepAxis.Denoise to SweepRule("0.1"),
+    ) }
+    var sweepSeedMode by remember(modelId) { mutableStateOf(SweepSeed.Series) }
     var sequenceSeed by remember { mutableStateOf<Long?>(null) }
     var stopAfterSeed by remember { mutableStateOf(false) }
     var sequenceSave by remember { mutableStateOf<kotlinx.coroutines.CompletableDeferred<Boolean>?>(null) }
@@ -2046,6 +2051,8 @@ fun ModelRunScreen(
                             }
                             if (showAdvancedSettings) {
                                 AdvancedSettingsDialog(
+                                    rules = sweepRules,
+                                    onRule = { axis, rule -> sweepRules[axis] = rule },
                                     isSdxl = model?.usesFixedCanvas == true,
                                     isDit = model?.isDit == true,
                                     onDitWidthChange = onDitWidthChange,
@@ -2141,7 +2148,7 @@ fun ModelRunScreen(
                                             else -> GenerationMode.TXT2IMG
                                         }
                                         shareSourceParams = GenerationParameters(
-                                            steps = steps.toInt(),
+                                            steps = steps.roundToInt(),
                                             cfg = cfg,
                                             seed = seed.toLongOrNull(),
                                             prompt = promptField.text,
@@ -2226,6 +2233,10 @@ fun ModelRunScreen(
                             val actualBatchCount =
                                 if (seed.isNotBlank()) 1 else batchCounts
 
+                            val seedMode = sweepSeedMode
+                            val changes = sweepRules.mapValues { (axis, rule) ->
+                                rule.sign * (axis.parse(rule.amount) ?: 0)
+                            }
                             sequenceSeed = firstSeed
                             stopAfterSeed = false
                             BackgroundGenerationService.resetState()
@@ -2376,9 +2387,25 @@ fun ModelRunScreen(
                                     )
                                     if (firstSeed != null) {
                                         val finished = requireNotNull(requestedSeed)
-                                        if (finished == 0xffffffffL) break
-                                        sequenceSeed = finished + 1
-                                        onSeedChange((finished + 1).toString())
+                                        if (stopAfterSeed) break
+                                        fun advance(axis: SweepAxis, value: Float): Float {
+                                            val change = changes.getValue(axis)
+                                            if (change == 0) return value
+                                            return axis.move(axis.ticks(value), change).toFloat() / axis.scale
+                                        }
+                                        steps = advance(SweepAxis.Steps, steps)
+                                        cfg = advance(SweepAxis.Cfg, cfg)
+                                        if (selectedImageUri != null && useImg2img && changes.getValue(SweepAxis.Denoise) != 0) {
+                                            denoiseStrength = advance(SweepAxis.Denoise, denoiseStrength * 10f) / 10f
+                                        }
+                                        val next = when (seedMode) {
+                                            SweepSeed.Fixed -> finished
+                                            SweepSeed.Random -> kotlin.random.Random.nextLong(0x100000000L)
+                                            SweepSeed.Series -> (finished + 1L) and 0xffffffffL
+                                        }
+                                        sequenceSeed = next
+                                        if (seedMode == SweepSeed.Series) seed = next.toString()
+                                        saveAllFields()
                                     }
                                     i++
                                 }
@@ -2396,12 +2423,24 @@ fun ModelRunScreen(
                             }
                         }
                         val firstSeed = seed.trim().toLongOrNull()?.takeIf { it in 0L..0xffffffffL }
+                        Text("Repeat until stopped · seed mode")
+                        Row {
+                            for (mode in SweepSeed.values()) {
+                                androidx.compose.material3.FilterChip(
+                                    selected = sweepSeedMode == mode, enabled = canStart,
+                                    onClick = { sweepSeedMode = mode }, label = { Text(mode.name) },
+                                )
+                            }
+                        }
                         TextButton(
-                            enabled = canStart && firstSeed != null,
-                            onClick = { firstSeed?.let { startGeneration(it) } },
-                        ) { Text("Generate seed sequence (+1)") }
-                        if (firstSeed == null) {
-                            Text("For a seed sequence, enter 0–4294967295 in Settings.")
+                            enabled = canStart && (firstSeed != null || sweepSeedMode == SweepSeed.Random),
+                            onClick = {
+                                startGeneration(if (sweepSeedMode == SweepSeed.Random)
+                                    kotlin.random.Random.nextLong(0x100000000L) else firstSeed)
+                            },
+                        ) { Text("Generate until stopped") }
+                        if (firstSeed == null && sweepSeedMode != SweepSeed.Random) {
+                            Text("Enter a seed from 0 to 4294967295 in Settings.")
                         }
                         Button(
                             onClick = { startGeneration(null) },

@@ -1,5 +1,9 @@
 package io.github.xororz.localdream
 
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.unit.dp
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -130,11 +134,12 @@ class MainActivity : ComponentActivity() {
         val app = application as LocalDreamApplication
 
         setContent {
+            val privacy = rememberSaveable { mutableStateOf(false) }
             val themeController = rememberThemeController()
-            CompositionLocalProvider(LocalThemeController provides themeController) {
+            CompositionLocalProvider(LocalThemeController provides themeController, LocalPrivacy provides privacy) {
                 LocalDreamTheme(themeController.state) {
                     Surface(
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier.fillMaxSize().then(if (privacy.value) Modifier.blur(80.dp) else Modifier),
                         color = MaterialTheme.colorScheme.surface,
                     ) {
                         val migrationState by app.migrationState.collectAsState()
@@ -154,6 +159,7 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                     }
+                    if (privacy.value) PrivacyCover { privacy.value = false }
                 }
             }
         }

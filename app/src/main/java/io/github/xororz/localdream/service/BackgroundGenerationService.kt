@@ -7,6 +7,14 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.PowerManager
+import io.github.xororz.localdream.data.HistoryManager
+import io.github.xororz.localdream.data.HistoryItem
+import io.github.xororz.localdream.data.GenerationMode
+import io.github.xororz.localdream.ui.screens.GenerationParameters
+import io.github.xororz.localdream.ui.screens.SweepSeed
+import io.github.xororz.localdream.ui.screens.SweepAxis
+import kotlin.math.roundToInt
 import android.os.IBinder
 import android.os.SystemClock
 import android.util.Log
@@ -44,7 +52,20 @@ class BackgroundGenerationService : Service() {
     @Volatile
     private var cancelRequested = false
 
+    data class SavedFrame(val item: HistoryItem, val bitmap: Bitmap, val targetSteps: Float, val index: Int)
+
     companion object {
+        private val _lastFrame = MutableStateFlow<SavedFrame?>(null)
+        val lastFrame: StateFlow<SavedFrame?> = _lastFrame
+        @Volatile var finishAfterImage = false
+
+        fun clearFrame() { _lastFrame.value = null }
+
+        fun prepareRun() {
+            clearFrame()
+            _generationState.value = GenerationState.Progress(0f)
+        }
+
         private const val CHANNEL_ID = "image_generation_channel"
         private const val NOTIFICATION_ID = 1
         const val ACTION_STOP = "stop_generation"
@@ -226,30 +247,72 @@ class BackgroundGenerationService : Service() {
         }
         _bitmapConsumed.value = false
         cancelRequested = false
-
+        finishAfterImage = false
+        val modelId = intent.getStringExtra("save_model")
+        val count = intent.getIntExtra("image_count", 1)
+        val mode = GenerationMode.fromString(intent.getStringExtra("image_mode") ?: "UNKNOWN")
+        val seedMode = SweepSeed.valueOf(intent.getStringExtra("seed_mode") ?: "Random")
+        val history = if (modelId != null) HistoryManager(applicationContext) else null
+        fun advance(axis: SweepAxis, value: Float): Float {
+            val delta = intent.getIntExtra(axis.name, 0)
+            if (delta == 0) return value
+            return axis.move(axis.ticks(value), delta).toFloat() / axis.scale
+        }
         serviceScope.launch {
-            Log.d("GenerationService", "start generation")
-            runGeneration(
-                prompt,
-                negativePrompt,
-                steps,
-                cfg,
-                seed,
-                width,
-                height,
-                effectiveWidth,
-                effectiveHeight,
-                image,
-                mask,
-                referenceImages,
-                denoiseStrength,
-                useOpenCL,
-                scheduler,
-                aspectRatio,
-                ultrafix,
-                ultrafixTileSize,
-                backendHost,
-            )
+            val wake = (getSystemService(POWER_SERVICE) as PowerManager)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LocalDream:Generation")
+            try {
+                wake.acquire()
+                var target = intent.getFloatExtra("step_target", steps.toFloat())
+                var guidance = cfg
+                var strength = denoiseStrength
+                var currentSeed = seed
+                var index = 0
+                while (isActive && !cancelRequested) {
+                    val started = SystemClock.elapsedRealtime()
+                    val result = runGeneration(
+                        prompt, negativePrompt, target.roundToInt(), guidance, currentSeed,
+                        width, height, effectiveWidth, effectiveHeight, image, mask,
+                        referenceImages, strength, useOpenCL, scheduler, aspectRatio,
+                        ultrafix, ultrafixTileSize, backendHost,
+                    )
+                    if (cancelRequested) break
+                    if (modelId == null || history == null) {
+                        updateState(result)
+                        withTimeoutOrNull(5000L) { _bitmapConsumed.first { it } }
+                        break
+                    }
+                    val params = GenerationParameters(
+                        steps = target.roundToInt(), cfg = guidance, seed = result.seed ?: currentSeed,
+                        prompt = prompt, negativePrompt = negativePrompt,
+                        generationTime = "${SystemClock.elapsedRealtime() - started}ms",
+                        width = result.bitmap.width, height = result.bitmap.height,
+                        runOnCpu = intent.getBooleanExtra("cpu", false), denoiseStrength = strength,
+                        useOpenCL = useOpenCL, scheduler = scheduler, mode = mode,
+                    )
+                    val saved = history.saveGeneratedImage(modelId, result.bitmap, params, mode)
+                        ?: throw IOException("Stopped because an image could not be saved.")
+                    index++
+                    _lastFrame.value = SavedFrame(saved, result.bitmap, target, index)
+                    if (finishAfterImage || (count > 0 && index >= count)) break
+                    target = advance(SweepAxis.Steps, target)
+                    guidance = advance(SweepAxis.Cfg, guidance)
+                    if (image != null) strength = advance(SweepAxis.Denoise, strength * 10f) / 10f
+                    currentSeed = when (seedMode) {
+                        SweepSeed.Fixed -> currentSeed
+                        SweepSeed.Series -> (requireNotNull(currentSeed) + 1L) and 0xffffffffL
+                        SweepSeed.Random -> kotlin.random.Random.nextLong(0x100000000L)
+                    }
+                }
+                if (modelId != null && !cancelRequested) updateState(GenerationState.Idle)
+            } catch (e: Exception) {
+                if (!cancelRequested && isActive) {
+                    updateState(GenerationState.Error(e.message ?: "Generation failed"))
+                }
+            } finally {
+                if (wake.isHeld) wake.release()
+                stopSelf(startId)
+            }
         }
 
         return START_NOT_STICKY
@@ -276,11 +339,9 @@ class BackgroundGenerationService : Service() {
         ultrafix: Boolean,
         ultrafixTileSize: Int,
         backendHost: String,
-    ) = withContext(Dispatchers.IO) {
-        // Set once the complete event is fully handled; a socket teardown
-        // racing the service shutdown after that point is not an error.
-        var completed = false
+    ): GenerationState.Complete {
         try {
+            currentCoroutineContext().ensureActive()
             updateState(GenerationState.Progress(0f))
 
             val preferences =
@@ -328,6 +389,8 @@ class BackgroundGenerationService : Service() {
 
             val call = generationClient.newCall(request)
             activeCall = call
+            currentCoroutineContext().ensureActive()
+            if (cancelRequested) throw IOException("Stopped")
             call.execute().use { response ->
                 if (!response.isSuccessful) {
                     throw IOException(
@@ -349,7 +412,7 @@ class BackgroundGenerationService : Service() {
                     var previewPixels: IntArray? = null
 
                     // Read line by line for efficiency
-                    readLoop@ while (isActive) {
+                    while (currentCoroutineContext().isActive && !cancelRequested) {
                         val readLineStart = System.currentTimeMillis()
                         val line = reader.readLine() ?: break
                         val readLineTime = System.currentTimeMillis() - readLineStart
@@ -499,41 +562,7 @@ class BackgroundGenerationService : Service() {
                                         "=== Total processing time for complete message: ${System.currentTimeMillis() - completeStartTime}ms, size: ${resultWidth}x$resultHeight ===",
                                     )
 
-                                    updateState(
-                                        GenerationState.Complete(
-                                            bitmap,
-                                            returnedSeed,
-                                        ),
-                                    )
-
-                                    Log.d(
-                                        "BgGenService",
-                                        "Generation completed, waiting for UI to consume bitmap",
-                                    )
-
-                                    // Wait for UI to consume the bitmap with timeout
-                                    val waitStartTime = System.currentTimeMillis()
-                                    val consumed = withTimeoutOrNull(5000L) {
-                                        _bitmapConsumed.first { it }
-                                    }
-                                    if (consumed == null) {
-                                        Log.w(
-                                            "BgGenService",
-                                            "Timeout waiting for bitmap consumption",
-                                        )
-                                    }
-
-                                    Log.d(
-                                        "BgGenService",
-                                        "Bitmap consumed, stopping service. Wait time: ${System.currentTimeMillis() - waitStartTime}ms",
-                                    )
-                                    completed = true
-                                    stopSelf()
-                                    // The stream carries nothing after complete; leaving
-                                    // the loop here avoids a blocked readLine() racing the
-                                    // service shutdown (stopSelf -> onDestroy cancels the
-                                    // call, which would surface as "Socket closed").
-                                    break@readLoop
+                                    return GenerationState.Complete(bitmap, returnedSeed)
                                 }
 
                                 "error" -> {
@@ -550,25 +579,7 @@ class BackgroundGenerationService : Service() {
                     }
                 }
             }
-        } catch (e: Exception) {
-            if (completed) {
-                // Result already delivered; a teardown exception from the
-                // closing socket must not overwrite the Complete state.
-                Log.d("GenerationService", "post-completion teardown: ${e.message}")
-            } else if (cancelRequested) {
-                // User interrupted: the cancelled call throws on its blocked
-                // read; this is the expected exit, not an error.
-                Log.d("GenerationService", "generation cancelled")
-                updateState(GenerationState.Idle)
-            } else {
-                Log.e("GenerationService", "generation error", e)
-                updateState(
-                    GenerationState.Error(
-                        e.message ?: this@BackgroundGenerationService.getString(R.string.unknown_error),
-                    ),
-                )
-            }
-            stopSelf()
+            throw IOException("Renderer disconnected before completing the image")
         } finally {
             activeCall = null
         }
@@ -626,6 +637,14 @@ class BackgroundGenerationService : Service() {
             .setProgress(100, (progress * 100).toInt(), false)
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
             .setContentIntent(pendingIntent)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+            .addAction(
+                R.drawable.ic_launcher_monochrome, "Stop",
+                PendingIntent.getService(
+                    this, 71, Intent(this, BackgroundGenerationService::class.java).setAction(ACTION_STOP),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                ),
+            )
             .setOngoing(true)
             .build()
     }
@@ -660,12 +679,11 @@ class BackgroundGenerationService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        cancelRequested = true
         activeCall?.cancel()
         serviceScope.cancel()
 
-        if (_generationState.value is GenerationState.Error) {
-            resetState()
-        }
+
 
         _isServiceRunning.value = false
         Log.d("GenerationService", "service destroyed, isServiceRunning set to false")
